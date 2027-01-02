@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"margin.at/internal/config"
 	"margin.at/internal/domain"
 )
 
@@ -21,10 +22,17 @@ func NewNoteRepository(db DB) *NoteRepository {
 	return &NoteRepository{db: db}
 }
 
+// Margin spam labels are enforced before pagination and on direct lookups.
+const excludeMarginSpam = `NOT EXISTS (
+	SELECT 1 FROM content_labels
+	WHERE src = $1 AND val = 'spam' AND neg = 0
+	  AND content_labels.uri IN (unified_notes.uri, unified_notes.author_did)
+)`
+
 func (r *NoteRepository) List(ctx context.Context, f domain.NoteFilter) ([]domain.Note, error) {
-	var where []string
-	var args []interface{}
-	n := 1
+	where := []string{excludeMarginSpam}
+	args := []interface{}{config.Get().ServiceDID}
+	n := 2
 
 	if len(f.Motivations) == 1 {
 		where = append(where, fmt.Sprintf("motivation = $%d", n))
@@ -92,10 +100,7 @@ func (r *NoteRepository) List(ctx context.Context, f domain.NoteFilter) ([]domai
 		n += 2
 	}
 
-	whereClause := ""
-	if len(where) > 0 {
-		whereClause = "WHERE " + strings.Join(where, " AND ")
-	}
+	whereClause := "WHERE " + strings.Join(where, " AND ")
 
 	orderClause := "ORDER BY created_at DESC"
 	switch f.FeedType {
@@ -138,10 +143,9 @@ func (r *NoteRepository) GetByURI(ctx context.Context, uri string) (*domain.Note
 		SELECT uri, author_did, motivation, color, description, body_value, body_format, body_uri,
 		       target_source, target_hash, target_title, selector_json, tags_json, created_at, indexed_at, cid
 		FROM unified_notes
-		WHERE uri = $1
-	`
+		WHERE uri = $2 AND ` + excludeMarginSpam
 	var note domain.Note
-	err := r.db.QueryRow(ctx, query, uri).Scan(
+	err := r.db.QueryRow(ctx, query, config.Get().ServiceDID, uri).Scan(
 		&note.URI, &note.AuthorDID, &note.Motivation, &note.Color, &note.Description,
 		&note.BodyValue, &note.BodyFormat, &note.BodyURI,
 		&note.TargetSource, &note.TargetHash, &note.TargetTitle,
